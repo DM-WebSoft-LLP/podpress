@@ -33,8 +33,29 @@ class ThemeContext:
     uses_acf: bool = False
     build_tooling: str = "none"  # "@wordpress/scripts" or "none"
     coding_standard: str = "unknown"  # "phpcs.xml" or "unknown"
+    min_php: str = "unknown"  # style.css "Requires PHP", e.g. "7.4"
+    min_wp: str = "unknown"   # style.css "Requires at least", e.g. "6.4"
 
     # ---- convenience helpers used by generate/approve -------------------------
+
+    def supports_php(self, version: str) -> Optional[bool]:
+        """Whether the theme's declared PHP floor is at least `version`.
+
+        A code-generating agent must not emit syntax newer than the theme
+        supports: before using, say, PHP 8.0 features (match, named args,
+        nullsafe, union types) it should check ``ctx.supports_php("8.0")``.
+
+        Returns True when the theme's "Requires PHP" floor is >= `version`,
+        False when it is lower, and None when the theme declares no floor
+        (so the caller can decide how conservative to be).
+        """
+        floor = _version_tuple(self.min_php)
+        if floor is None:
+            return None
+        target = _version_tuple(version)
+        if target is None:
+            return None
+        return floor >= target
 
     def primary_color(self) -> Optional[str]:
         """Return the most likely primary color slug, if any token was found."""
@@ -65,12 +86,29 @@ class ThemeContext:
             f"Uses ACF        : {'yes' if self.uses_acf else 'no'}",
             f"Build tooling   : {self.build_tooling}",
             f"Coding standard : {self.coding_standard}",
+            f"Requires PHP    : {self.min_php}",
+            f"Requires WP     : {self.min_wp}",
         ]
 
 
 # --------------------------------------------------------------------------- #
 # Low-level readers. Each is defensive: a missing file returns a neutral value.
 # --------------------------------------------------------------------------- #
+
+def _version_tuple(value: str) -> Optional[tuple]:
+    """Parse a version-ish string ("7.4", "8", "8.1.3") into a comparable tuple.
+
+    Returns None for empty / "unknown" / non-numeric input so callers can treat
+    an undeclared floor distinctly from a real one. Trailing noise such as
+    "8.0+" or "7.4 or higher" is tolerated: only the leading numeric run counts.
+    """
+    if not value:
+        return None
+    m = re.match(r"\s*(\d+(?:\.\d+)*)", value)
+    if not m:
+        return None
+    return tuple(int(part) for part in m.group(1).split("."))
+
 
 def _read_text(path: Path) -> str:
     try:
@@ -203,6 +241,10 @@ def detect(theme_path: str) -> ThemeContext:
         ctx.theme_name = header["theme name"]
     if header.get("text domain"):
         ctx.text_domain = header["text domain"]
+    if header.get("requires php"):
+        ctx.min_php = header["requires php"]
+    if header.get("requires at least"):
+        ctx.min_wp = header["requires at least"]
 
     theme_json = _parse_theme_json(theme_dir)
     if theme_json is not None:
