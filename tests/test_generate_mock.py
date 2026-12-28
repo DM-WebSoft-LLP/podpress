@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _helpers import BLOCK_THEME, CLASSIC_THEME, run_module_tests  # noqa: E402
 
-from podpress.detect import detect  # noqa: E402
+from podpress.detect import ThemeContext, detect  # noqa: E402
 from podpress.generate import generate, parse_spec  # noqa: E402
 from podpress.llm import MockEngine  # noqa: E402
 from podpress.verify import verify  # noqa: E402
@@ -108,6 +108,39 @@ def test_same_spec_differs_across_themes():
     classic_blob = "\n".join(classic_out.files.values())
     assert "blocksample" in block_blob and "blocksample" not in classic_blob
     assert "classicco" in classic_blob and "classicco" not in block_blob
+
+
+def test_render_uses_null_coalesce_on_modern_floor():
+    # The block sample declares "Requires PHP: 7.4", so 7.0+ syntax is allowed.
+    ctx = detect(str(BLOCK_THEME))
+    result = generate(SPEC, ctx, engine=MockEngine())
+    render = next(v for p, v in result.files.items() if p.endswith("render.php"))
+    assert "$avatar['alt'] ?? ''" in render, render
+    assert "isset( $avatar['alt'] )" not in render, render
+    # The choice is recorded honestly, naming the floor it keyed off.
+    assert any("null-coalescing" in n and "7.4" in n for n in result.adaptation_notes), \
+        result.adaptation_notes
+
+
+def test_render_falls_back_to_isset_on_legacy_floor():
+    # A theme pinned to PHP 5.6 must NOT receive the 7.0 null-coalescing operator.
+    ctx = ThemeContext(
+        theme_path=".", theme_name="Legacy", theme_type="classic",
+        text_domain="legacy", prefix="legacy_", min_php="5.6",
+    )
+    result = generate(SPEC, ctx, engine=MockEngine())
+    block = next(v for p, v in result.files.items() if p.endswith("block.php"))
+    assert "isset( $avatar['alt'] )" in block, block
+    assert "?? ''" not in block, block
+    assert any("predates 7.0" in n for n in result.adaptation_notes), result.adaptation_notes
+
+
+def test_php_floor_note_omitted_without_an_image_field():
+    # The note is only meaningful when an <img> is actually rendered.
+    ctx = detect(str(BLOCK_THEME))
+    result = generate("a notice block with message", ctx, engine=MockEngine())
+    assert not any("null-coalescing" in n for n in result.adaptation_notes), \
+        result.adaptation_notes
 
 
 def test_generated_output_passes_verification():

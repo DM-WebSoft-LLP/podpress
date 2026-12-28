@@ -66,6 +66,18 @@ def test_supports_php_handles_missing_and_noisy_floors():
     assert ThemeContext(theme_path=".", min_php="7.4").supports_php("bogus") is None
 
 
+def test_php_syntax_allowed_decides_with_a_default():
+    # Unlike supports_php(), this always returns a concrete bool so the
+    # generator can commit to one spelling of the output.
+    declared = ThemeContext(theme_path=".", min_php="7.4")
+    assert declared.php_syntax_allowed("7.0") is True
+    assert declared.php_syntax_allowed("8.0") is False
+    # With no declared floor the caller's default decides, both ways.
+    undeclared = ThemeContext(theme_path=".")
+    assert undeclared.php_syntax_allowed("7.0", default=True) is True
+    assert undeclared.php_syntax_allowed("8.0", default=False) is False
+
+
 def test_contexts_are_different():
     block = detect(str(BLOCK_THEME))
     classic = detect(str(CLASSIC_THEME))

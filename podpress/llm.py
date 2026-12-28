@@ -68,6 +68,41 @@ class MockEngine:
             return self._generate_block_theme(spec, ctx)
         return self._generate_classic_theme(spec, ctx)
 
+    # ---- PHP-floor-aware syntax choices ----------------------------------- #
+    @staticmethod
+    def _image_alt_expr(ctx: ThemeContext, var: str) -> str:
+        """The PHP expression for an image's alt fallback, chosen by PHP floor.
+
+        The null-coalescing operator (``??``) is PHP 7.0+. When the theme's
+        declared "Requires PHP" floor allows it (or none is declared, since
+        every maintained WordPress runs 7.0+), use it; otherwise fall back to
+        an ``isset()`` ternary that is valid back to PHP 5.x. This keeps
+        generated code within the syntax the target theme actually supports.
+        """
+        if ctx.php_syntax_allowed("7.0", default=True):
+            return f"{var}['alt'] ?? ''"
+        return f"isset( {var}['alt'] ) ? {var}['alt'] : ''"
+
+    @staticmethod
+    def _php_floor_note(ctx: ThemeContext, spec: "BlockSpec"):
+        """An honest adaptation note about the PHP syntax chosen, or None.
+
+        Only relevant when the block actually renders an image (the one place
+        the mock templates reach for 7.0+ syntax), so it is omitted otherwise.
+        """
+        if not any(f.type == "image" for f in spec.fields):
+            return None
+        if ctx.php_syntax_allowed("7.0", default=True):
+            if ctx.supports_php("7.0") is None:
+                return ("No PHP floor was declared in style.css, so assumed a "
+                        "modern runtime and used the null-coalescing operator "
+                        "(??) for the image alt fallback.")
+            return (f"Theme declares 'Requires PHP: {ctx.min_php}', so used the "
+                    "null-coalescing operator (??) for the image alt fallback.")
+        return (f"Theme's PHP floor ('Requires PHP: {ctx.min_php}') predates 7.0, "
+                "so used an isset() ternary instead of the null-coalescing "
+                "operator (??) for the image alt fallback.")
+
     # ---- block (FSE) theme: native Gutenberg block ------------------------- #
     def _generate_block_theme(self, spec: "BlockSpec", ctx: ThemeContext) -> GenerationResult:
         prefix_word = ctx.prefix.rstrip("_")
@@ -104,6 +139,9 @@ class MockEngine:
         if ctx.build_tooling == "@wordpress/scripts":
             notes.append("Theme uses @wordpress/scripts, so an ESNext edit.js was "
                          "emitted for the build pipeline.")
+        php_note = self._php_floor_note(ctx, spec)
+        if php_note:
+            notes.append(php_note)
         return GenerationResult(files=files, engine_label=self.label, adaptation_notes=notes)
 
     def _block_json(self, spec, ctx, namespace, class_base) -> str:
@@ -169,11 +207,12 @@ class MockEngine:
 
         for f in spec.fields:
             if f.type == "image":
+                alt_expr = self._image_alt_expr(ctx, f"${f.name}")
                 lines += [
                     f"\t<?php if ( ! empty( ${f.name}['url'] ) ) : ?>",
                     f"\t\t<img class=\"{class_base}__{f.name}\" "
                     f"src=\"<?php echo esc_url( ${f.name}['url'] ); ?>\" "
-                    f"alt=\"<?php echo esc_attr( ${f.name}['alt'] ?? '' ); ?>\" />",
+                    f"alt=\"<?php echo esc_attr( {alt_expr} ); ?>\" />",
                     "\t<?php endif; ?>",
                 ]
             elif f.type == "url":
@@ -268,6 +307,9 @@ class MockEngine:
             "No theme.json was detected, so the stylesheet uses explicit CSS values "
             "instead of preset tokens.",
         ]
+        php_note = self._php_floor_note(ctx, spec)
+        if php_note:
+            notes.append(php_note)
         return GenerationResult(files=files, engine_label=self.label, adaptation_notes=notes)
 
     def _acf_fields_php(self, spec, ctx, class_base) -> str:
@@ -374,11 +416,12 @@ class MockEngine:
         lines.append(f"<section class=\"{class_base}\">")
         for f in spec.fields:
             if f.type == "image":
+                alt_expr = self._image_alt_expr(ctx, f"${f.name}")
                 lines += [
                     f"\t<?php if ( ! empty( ${f.name}['url'] ) ) : ?>",
                     f"\t\t<img class=\"{class_base}__{f.name}\" "
                     f"src=\"<?php echo esc_url( ${f.name}['url'] ); ?>\" "
-                    f"alt=\"<?php echo esc_attr( ${f.name}['alt'] ?? '' ); ?>\" />",
+                    f"alt=\"<?php echo esc_attr( {alt_expr} ); ?>\" />",
                     "\t<?php endif; ?>",
                 ]
             elif f.type == "url":

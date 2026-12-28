@@ -57,6 +57,19 @@ class ThemeContext:
             return None
         return floor >= target
 
+    def php_syntax_allowed(self, version: str, *, default: bool = True) -> bool:
+        """Concrete yes/no on whether generated code may use syntax from `version`.
+
+        Where :meth:`supports_php` returns ``None`` for a theme that declares no
+        floor, a code generator still has to emit one spelling or the other.
+        This wraps that decision: when the floor is declared it is honored,
+        and when it is undeclared ``default`` decides. Callers pass
+        ``default=False`` to stay maximally conservative, or ``default=True``
+        for syntax so widely supported that it is safe on any maintained theme.
+        """
+        decided = self.supports_php(version)
+        return default if decided is None else decided
+
     def primary_color(self) -> Optional[str]:
         """Return the most likely primary color slug, if any token was found."""
         if not self.color_tokens:
