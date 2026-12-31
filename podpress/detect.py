@@ -25,6 +25,7 @@ class ThemeContext:
     theme_name: str = "Unknown Theme"
     theme_type: str = "classic"  # "block" (FSE, has theme.json) or "classic"
     text_domain: str = "textdomain"
+    text_domain_source: str = "default"  # "style.css header" | "php i18n calls" | "default"
     prefix: str = "theme_"
     has_theme_json: bool = False
     color_tokens: list = field(default_factory=list)
@@ -91,6 +92,7 @@ class ThemeContext:
             f"Theme name      : {self.theme_name}",
             f"Theme type      : {self.theme_type}",
             f"Text domain     : {self.text_domain}",
+            f"Text domain src : {self.text_domain_source}",
             f"Function prefix : {self.prefix}",
             f"theme.json      : {'yes' if self.has_theme_json else 'no'}",
             f"Color tokens    : {', '.join(self.color_tokens) or '(none)'}",
@@ -220,6 +222,61 @@ def _detect_acf(theme_dir: Path) -> bool:
     return False
 
 
+# WordPress i18n gettext-family functions. In every one of these the text
+# domain is the LAST string-literal argument (the translatable text, and any
+# context / plural forms, come first). We use that fact to read the domain back
+# out of real calls without parsing PHP.
+_I18N_FUNCS = (
+    "esc_html__", "esc_html_e", "esc_html_x",
+    "esc_attr__", "esc_attr_e", "esc_attr_x",
+    "_nx_noop", "_n_noop", "_ex", "_nx", "_n", "_x", "_e", "__",
+)
+# An explicit textdomain registration (load_theme_textdomain / the child-theme,
+# plugin and mu-plugin variants). Its first argument is the authoritative domain.
+_LOAD_TEXTDOMAIN_RE = re.compile(
+    r"load_(?:theme|child_theme|(?:mu)?plugin)_textdomain\s*\(\s*['\"]([A-Za-z0-9_\-]+)['\"]"
+)
+# A gettext-family call and its argument list (single call, no nested parens).
+_I18N_CALL_RE = re.compile(
+    r"\b(?:" + "|".join(_I18N_FUNCS) + r")\s*\(([^()]*)\)"
+)
+_PHP_STRING_LITERAL_RE = re.compile(r"""['"]([^'"]*)['"]""")
+_DOMAIN_SLUG_RE = re.compile(r"[A-Za-z0-9_\-]+")
+
+
+def _detect_text_domain_from_php(theme_dir: Path) -> Optional[str]:
+    """Infer a theme's text domain from its PHP, for a theme whose style.css
+    header does not declare one.
+
+    This is exactly how a human reads an unfamiliar codebase: an explicit
+    ``load_theme_textdomain( 'my-domain', ... )`` registration is authoritative,
+    so it wins outright. Failing that, we take the most common domain passed as
+    the trailing argument to real i18n calls (``__()``, ``esc_html__()``,
+    ``_x()``, ``_n()``, ...). Returns None when nothing usable is found, so the
+    caller keeps the neutral default rather than guessing.
+    """
+    load_counts: dict = {}
+    gettext_counts: dict = {}
+    for php in _php_files(theme_dir):
+        text = _read_text(php)
+        for domain in _LOAD_TEXTDOMAIN_RE.findall(text):
+            load_counts[domain] = load_counts.get(domain, 0) + 1
+        for args in _I18N_CALL_RE.findall(text):
+            literals = _PHP_STRING_LITERAL_RE.findall(args)
+            # A real translatable call has at least the text plus the domain; a
+            # domain-less __( 'x' ) is skipped so it can't be mistaken for one.
+            if len(literals) < 2:
+                continue
+            domain = literals[-1].strip()
+            if _DOMAIN_SLUG_RE.fullmatch(domain):
+                gettext_counts[domain] = gettext_counts.get(domain, 0) + 1
+    if load_counts:
+        return max(load_counts.items(), key=lambda kv: kv[1])[0]
+    if gettext_counts:
+        return max(gettext_counts.items(), key=lambda kv: kv[1])[0]
+    return None
+
+
 def _detect_build_tooling(theme_dir: Path) -> str:
     pkg = theme_dir / "package.json"
     if pkg.exists():
@@ -254,6 +311,14 @@ def detect(theme_path: str) -> ThemeContext:
         ctx.theme_name = header["theme name"]
     if header.get("text domain"):
         ctx.text_domain = header["text domain"]
+        ctx.text_domain_source = "style.css header"
+    else:
+        # No "Text Domain:" header (common in child themes and quick builds):
+        # read the real domain back out of the theme's own i18n calls.
+        inferred = _detect_text_domain_from_php(theme_dir)
+        if inferred:
+            ctx.text_domain = inferred
+            ctx.text_domain_source = "php i18n calls"
     if header.get("requires php"):
         ctx.min_php = header["requires php"]
     if header.get("requires at least"):

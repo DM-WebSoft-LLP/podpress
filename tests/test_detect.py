@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -76,6 +77,90 @@ def test_php_syntax_allowed_decides_with_a_default():
     undeclared = ThemeContext(theme_path=".")
     assert undeclared.php_syntax_allowed("7.0", default=True) is True
     assert undeclared.php_syntax_allowed("8.0", default=False) is False
+
+
+def _write_theme(root: Path, style_css: str, functions_php: str) -> Path:
+    """Write a minimal classic theme (style.css + functions.php) under `root`."""
+    (root / "style.css").write_text(style_css, encoding="utf-8")
+    (root / "functions.php").write_text(functions_php, encoding="utf-8")
+    return root
+
+
+def test_header_text_domain_wins_and_is_attributed():
+    # The bundled samples declare Text Domain in style.css: that is the source.
+    block = detect(str(BLOCK_THEME))
+    assert block.text_domain == "blocksample", block.text_domain
+    assert block.text_domain_source == "style.css header", block.text_domain_source
+
+
+def test_infers_text_domain_from_load_theme_textdomain():
+    # A header with NO "Text Domain:" line, but an explicit registration.
+    style = "/*\nTheme Name: Childy\nRequires PHP: 7.4\n*/\n"
+    functions = (
+        "<?php\n"
+        "function childy_setup() {\n"
+        "    load_theme_textdomain( 'childy-theme', get_template_directory() . '/languages' );\n"
+        "    register_nav_menus( array( 'primary' => __( 'Primary Menu', 'childy-theme' ) ) );\n"
+        "}\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        theme = _write_theme(Path(tmp), style, functions)
+        ctx = detect(str(theme))
+    assert ctx.text_domain == "childy-theme", ctx.text_domain
+    assert ctx.text_domain_source == "php i18n calls", ctx.text_domain_source
+
+
+def test_infers_text_domain_from_gettext_calls_by_frequency():
+    # No header domain and no load_theme_textdomain(): fall back to the most
+    # common domain passed to real i18n calls, across the whole gettext family.
+    style = "/*\nTheme Name: Gettexty\n*/\n"
+    functions = (
+        "<?php\n"
+        "echo esc_html__( 'Read more', 'acme-mag' );\n"
+        "echo esc_attr_e( 'Close', 'acme-mag' );\n"
+        "printf( _n( '%s post', '%s posts', $n, 'acme-mag' ), $n );\n"
+        "echo _x( 'Home', 'navigation', 'acme-mag' );\n"
+        "echo __( 'stray', 'other-domain' );\n"
+        "echo __( 'no domain here' );\n"  # domain-less call must be ignored
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        theme = _write_theme(Path(tmp), style, functions)
+        ctx = detect(str(theme))
+    assert ctx.text_domain == "acme-mag", ctx.text_domain
+    assert ctx.text_domain_source == "php i18n calls", ctx.text_domain_source
+
+
+def test_load_theme_textdomain_beats_conflicting_gettext_domain():
+    # The explicit registration is authoritative even if stray i18n calls in
+    # the theme reference a different (e.g. copy-pasted) domain more often.
+    style = "/*\nTheme Name: Authy\n*/\n"
+    functions = (
+        "<?php\n"
+        "load_theme_textdomain( 'real-domain', get_template_directory() );\n"
+        "echo __( 'a', 'stale-copy' );\n"
+        "echo __( 'b', 'stale-copy' );\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        theme = _write_theme(Path(tmp), style, functions)
+        ctx = detect(str(theme))
+    assert ctx.text_domain == "real-domain", ctx.text_domain
+    assert ctx.text_domain_source == "php i18n calls", ctx.text_domain_source
+
+
+def test_no_signal_keeps_neutral_default():
+    # Nothing to go on: keep the neutral default rather than inventing a domain.
+    style = "/*\nTheme Name: Bare\n*/\n"
+    functions = "<?php\nfunction bare_setup() { add_theme_support( 'title-tag' ); }\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        theme = _write_theme(Path(tmp), style, functions)
+        ctx = detect(str(theme))
+    assert ctx.text_domain == "textdomain", ctx.text_domain
+    assert ctx.text_domain_source == "default", ctx.text_domain_source
+
+
+def test_text_domain_source_is_on_the_summary():
+    summary = "\n".join(detect(str(BLOCK_THEME)).summary_lines())
+    assert "Text domain src : style.css header" in summary, summary
 
 
 def test_contexts_are_different():
