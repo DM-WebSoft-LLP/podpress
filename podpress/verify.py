@@ -169,9 +169,13 @@ def _check_nonce(files: Dict[str, str]) -> Check:
 
 
 def _check_sql(files: Dict[str, str]) -> Check:
+    # All of $wpdb's raw-SQL read/query methods: each takes a SQL string as its
+    # first argument, so any variable interpolated into it without $wpdb->prepare
+    # is an injection risk. get_col is a standard read method and must be here too.
     for path, content in _php_items(files):
-        for m in re.finditer(r"\$wpdb->(?:query|get_results|get_var|get_row)\s*\((.+?)\)",
-                             content, re.DOTALL):
+        for m in re.finditer(
+            r"\$wpdb->(?:query|get_results|get_var|get_row|get_col)\s*\((.+?)\)",
+            content, re.DOTALL):
             arg = m.group(1)
             if "$" in arg and "prepare" not in arg:
                 return Check("sql", "No raw SQL string interpolation", "fail",

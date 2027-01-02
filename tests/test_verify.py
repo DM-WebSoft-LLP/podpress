@@ -36,6 +36,26 @@ NO_I18N = {
     ),
 }
 
+# A $wpdb->get_col() read with a variable interpolated straight into the SQL:
+# a classic injection that must be flagged. get_col is a standard read method,
+# so leaving it out of the rubric would let this slip through.
+SQL_GET_COL_UNSAFE = {
+    "blocks/z/data.php": (
+        "<?php\n"
+        "$ids = $wpdb->get_col( \"SELECT ID FROM {$wpdb->posts} "
+        "WHERE post_author = $author\" );\n"
+    ),
+}
+
+# The same get_col() read, but routed through $wpdb->prepare(): safe.
+SQL_GET_COL_SAFE = {
+    "blocks/z/data.php": (
+        "<?php\n"
+        "$ids = $wpdb->get_col( $wpdb->prepare( \"SELECT ID FROM {$wpdb->posts} "
+        "WHERE post_author = %d\", $author ) );\n"
+    ),
+}
+
 
 def test_catches_unescaped_output():
     checks = {c.check_id: c for c in run_checks(BROKEN, CTX)}
@@ -50,6 +70,16 @@ def test_catches_wrong_text_domain():
 def test_catches_missing_i18n():
     checks = {c.check_id: c for c in run_checks(NO_I18N, CTX)}
     assert checks["i18n"].status == "fail", checks["i18n"].line()
+
+
+def test_catches_sql_injection_in_get_col():
+    checks = {c.check_id: c for c in run_checks(SQL_GET_COL_UNSAFE, CTX)}
+    assert checks["sql"].status == "fail", checks["sql"].line()
+
+
+def test_prepared_get_col_passes_sql_check():
+    checks = {c.check_id: c for c in run_checks(SQL_GET_COL_SAFE, CTX)}
+    assert checks["sql"].status == "pass", checks["sql"].line()
 
 
 def test_autofix_repairs_escaping_and_domain():
